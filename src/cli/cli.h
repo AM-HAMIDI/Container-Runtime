@@ -5,11 +5,15 @@
 
 typedef enum
 {
-    CLI_OPT_SET_CONFIG_PATH,
-    CLI_OPT_DEFAULT_CONFIG_PATH,
-    CLI_OPT_USE_RELATIVE_PATH,
-    CLI_OPT_HELP
+    CLI_CREATE,
+    CLI_START,
+    CLI_STATE,
+    CLI_KILL,
+    CLI_DELETE,
+    CLI_EXEC
 } cli_options;
+
+extern void runc_create(int id, const char* path);
 
 #define CLI_OPTIONS_SHORT_SET_CONFIG_PATH "-s"
 #define CLI_OPTIONS_SHORT_DEFAULT_CONFIG_PATH "-d"
