@@ -3,51 +3,47 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/types.h>
- 
+
 #include "typedefs.h"
 
 /* ====================== Runtime constants ====================== */
- 
+
 #define OCI_CONFIG_FILE_NAME "config.json"
 
-#define MIN_STACK_SIZE (64 * 1024)          /* 64 KB */
-#define MAX_STACK_SIZE (64 * 1024 * 1024)   /* 64 MB */
-#define DEFAULT_STACK_SIZE (1024 * 1024)    /* 1 MB  */
-
 /* ====================== Generic structs ====================== */
- 
+
 typedef struct
 {
     BOOL is_set;
     int64_t value;
 } opt_i64;
- 
+
 typedef struct
 {
     BOOL is_set;
     uint64_t value;
 } opt_u64;
- 
+
 typedef struct
 {
-    char **items;
+    char **items;           /* NULL-terminated, so it can be passed to execve() */
     size_t count;
 } string_list;
- 
+
 typedef struct
 {
     char *key;
     char *value;
 } key_value;
- 
+
 typedef struct
 {
     key_value *items;
     size_t count;
 } key_value_list;
- 
+
 /* ====================== process ====================== */
- 
+
 typedef struct
 {
     uid_t uid;
@@ -56,13 +52,12 @@ typedef struct
     gid_t *additional_gids;
     size_t additional_gids_count;
 } oci_user;
- 
+
 typedef struct
 {
     unsigned int height;
     unsigned int width;
 } oci_console_size;
- 
 
 typedef struct
 {
@@ -72,14 +67,14 @@ typedef struct
     uint64_t permitted;
     uint64_t ambient;
 } oci_capabilities;
- 
+
 typedef struct
 {
     int resource;
     uint64_t soft;
     uint64_t hard;
 } oci_rlimit;
- 
+
 typedef struct
 {
     BOOL terminal;
@@ -96,15 +91,15 @@ typedef struct
     char *apparmor_profile;
     char *selinux_label;
 } oci_process;
- 
+
 /* ====================== root, mounts ====================== */
- 
+
 typedef struct
 {
     char *path;             /* resolved to an absolute path by the parser */
     BOOL readonly;
 } oci_root;
- 
+
 typedef struct
 {
     char *destination;
@@ -112,9 +107,9 @@ typedef struct
     char *source;
     string_list options;
 } oci_mount;
- 
+
 /* ====================== hooks ====================== */
- 
+
 typedef struct
 {
     char *path;
@@ -122,13 +117,13 @@ typedef struct
     string_list env;
     opt_i64 timeout;
 } oci_hook;
- 
+
 typedef struct
 {
     oci_hook *items;
     size_t count;
 } oci_hook_list;
- 
+
 typedef struct
 {
     oci_hook_list prestart;
@@ -138,9 +133,9 @@ typedef struct
     oci_hook_list poststart;
     oci_hook_list poststop;
 } oci_hooks;
- 
+
 /* ====================== linux: namespaces, id mappings, devices ====================== */
- 
+
 typedef enum
 {
     OCI_NS_PID,
@@ -152,21 +147,21 @@ typedef enum
     OCI_NS_CGROUP,
     OCI_NS_TIME
 } oci_namespace_type;
- 
+
 typedef struct
 {
     oci_namespace_type type;
     int clone_flag;
     char *path;
 } oci_namespace;
- 
+
 typedef struct
 {
     uint32_t container_id;
     uint32_t host_id;
     uint32_t size;
 } oci_id_mapping;
- 
+
 /* A device node to create inside the container (linux.devices) */
 typedef struct
 {
@@ -178,9 +173,9 @@ typedef struct
     opt_u64 uid;
     opt_u64 gid;
 } oci_device;
- 
+
 /* =========== linux.resources (cgroups) =========== */
- 
+
 /* A device access rule (linux.resources.devices) */
 typedef struct
 {
@@ -190,7 +185,7 @@ typedef struct
     int64_t minor;          /* -1 = any */
     char *access;           /* subset of "rwm"; NULL = "rwm" */
 } oci_device_rule;
- 
+
 typedef struct
 {
     opt_i64 limit;          /* bytes, -1 = unlimited */
@@ -199,7 +194,7 @@ typedef struct
     opt_u64 swappiness;
     BOOL disable_oom_killer;
 } oci_memory;
- 
+
 typedef struct
 {
     opt_u64 shares;
@@ -208,17 +203,17 @@ typedef struct
     char *cpus;             /* cpuset, e.g. "0-3" */
     char *mems;
 } oci_cpu;
- 
+
 typedef struct
 {
     opt_i64 limit;          /* max number of tasks, -1 = unlimited */
 } oci_pids;
- 
+
 typedef struct
 {
     opt_u64 weight;
 } oci_block_io;
- 
+
 typedef struct
 {
     oci_device_rule *devices;
@@ -229,9 +224,9 @@ typedef struct
     oci_block_io block_io;
     key_value_list unified;    /* raw cgroup v2 files, e.g. "memory.high": "1G" */
 } oci_resources;
- 
+
 /* =========== linux.seccomp =========== */
- 
+
 typedef enum
 {
     OCI_SECCOMP_ACT_KILL,           /* SCMP_ACT_KILL (kill thread) */
@@ -244,7 +239,7 @@ typedef enum
     OCI_SECCOMP_ACT_LOG,
     OCI_SECCOMP_ACT_NOTIFY
 } oci_seccomp_action;
- 
+
 typedef enum
 {
     OCI_SECCOMP_CMP_NE,
@@ -255,7 +250,7 @@ typedef enum
     OCI_SECCOMP_CMP_GT,
     OCI_SECCOMP_CMP_MASKED_EQ
 } oci_seccomp_operator;
- 
+
 typedef struct
 {
     unsigned int index;     /* syscall argument number, 0-5 */
@@ -263,7 +258,7 @@ typedef struct
     uint64_t value_two;     /* used by MASKED_EQ */
     oci_seccomp_operator op;
 } oci_seccomp_arg;
- 
+
 typedef struct
 {
     string_list names;
@@ -272,7 +267,7 @@ typedef struct
     oci_seccomp_arg *args;
     size_t args_count;
 } oci_seccomp_syscall;
- 
+
 typedef struct
 {
     oci_seccomp_action default_action;
@@ -282,9 +277,9 @@ typedef struct
     oci_seccomp_syscall *syscalls;
     size_t syscalls_count;
 } oci_seccomp;
- 
+
 /* =========== linux =========== */
- 
+
 typedef struct
 {
     oci_namespace *namespaces;
@@ -306,11 +301,12 @@ typedef struct
     string_list readonly_paths;
     char *mount_label;
 } oci_linux;
- 
+
 /* =========== config.json (top level) =========== */
- 
+
 typedef struct
 {
+    struct config_allocation *allocations;  /* everything below is owned by this list */
     char *oci_version;
     char *bundle_path;             /* absolute path of the bundle directory */
     BOOL has_process;              /* process is optional until "start" */
@@ -324,4 +320,3 @@ typedef struct
     key_value_list annotations;
     oci_linux linux_config;        /* "linux" is a predefined macro in GNU C */
 } oci_config;
-

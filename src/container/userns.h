@@ -1,11 +1,11 @@
-#ifndef USERNS_H
-#define USERNS_H
+#pragma once
 
-#include "typedefs.h"
+#include <sys/types.h>
 
-/*
-    Maps the container's root user (UID 0) to the host's normal user.
-*/
-BOOL setup_user_mapping(int child_pid, const char *rootfs_path);
+#include "config_typedefs.h"
 
-#endif // USERNS_H
+/* Write linux.uidMappings / gidMappings for a process in a new user namespace */
+BOOL setup_user_mapping(pid_t pid, const oci_linux *config);
+
+/* Translate a container ID to the host ID it is mapped to; FALSE if unmapped */
+BOOL map_to_host(const oci_id_mapping *mappings, size_t count, uint32_t id, uint32_t *host_id);

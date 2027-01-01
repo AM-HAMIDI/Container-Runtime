@@ -1,24 +1,30 @@
-#ifndef CONTAINER_H
-#define CONTAINER_H
+#pragma once
 
-#include "config_manager.h"
+#include "config_typedefs.h"
 
-typedef struct 
+/* Messages between the runtime and the container's init process during create */
+#define MESSAGE_MAPPED 'M'      /* runtime -> init: ID mappings are written */
+#define MESSAGE_TERMINAL 'T'    /* init -> runtime: carries the terminal master */
+#define MESSAGE_PREPARED 'P'    /* init -> runtime: environment ready, run the hooks */
+#define MESSAGE_CONTINUE 'C'    /* runtime -> init: hooks succeeded */
+#define MESSAGE_CREATED 'D'     /* init -> runtime: waiting for start */
+
+/* Error messages (see set_error_socket) */
+#define MESSAGE_ERROR 'E'
+#define MESSAGE_HOOK_ERROR 'H'
+
+typedef struct
 {
-    int sync_pipe[2];
-    container_config *config;
-} container_process_struct;
+    const oci_config *config;
+    const char *id;
+    const char *cgroup_path;
+    const char *overlay_dir;    /* NULL without --ephemeral */
+    int sync_socket;            /* to the runtime, until the container is created */
+    int start_socket;           /* listening; "start" connects to it */
+} container_arguments;
 
-int container_main(void *arg);
-BOOL initialize_IPC_pipeline(container_process_struct* process_struct);
-BOOL set_privilages(void);
-BOOL set_hostname(const char *hostname);
-BOOL isolate_fs(const char *rootfs_path);
-BOOL mount_rootfs(const char *rootfs_path);
-BOOL chroot_fs(const char *rootfs_path);
-BOOL chdir_fs(void);
-BOOL mkdir_procfs(void);
-BOOL run_shell(const char *interactive_shell);
-
-
-#endif // CONTAINER_H
+/*
+    Main function of the container's first process, running in its new namespaces.
+    Sets everything up, waits for "start", then becomes the user's program.
+*/
+_Noreturn void container_main(const container_arguments *arguments);

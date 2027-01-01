@@ -1,46 +1,45 @@
 # =========== Project setup ===========
 cmake_minimum_required(VERSION 3.12)
-project(ContainerRuntime_C)
+project(ContainerRuntime_C C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(PROJECT_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
 
-# =========== External Packages to use ===========
+# =========== External packages ===========
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(JSONC REQUIRED json-c)
+pkg_check_modules(JSONC REQUIRED IMPORTED_TARGET json-c)
+pkg_check_modules(SECCOMP REQUIRED IMPORTED_TARGET libseccomp)
 
-# =========== Collect all source files ===========
-file(GLOB_RECURSE SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+# =========== Runtime code, shared by the executable and the tests ===========
+file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+list(REMOVE_ITEM RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
 
-# =========== Add executable ===========
-add_executable(${PROJECT_NAME} ${SRC})
-
-# =========== Definitions ===========
-set(DEFAULT_LINUX_DISTRIBUTION "alpine" CACHE STRING "Default linux distribution")
-set(DEFAULT_CONFIG_FILE "config.json" CACHE STRING "Default container config file name")
-set(DEFAULT_CONFIG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/config/${DEFAULT_CONFIG_FILE}" CACHE STRING "Default path to the container config file")
-set(DEFAULT_ROOTFS_PATH "${CMAKE_CURRENT_SOURCE_DIR}/rootfs/${DEFAULT_LINUX_DISTRIBUTION}/" CACHE STRING "Default path to rootfs")
-
-target_compile_definitions(${PROJECT_NAME} PRIVATE
-    DEFAULT_CONFIG_PATH="${DEFAULT_CONFIG_PATH}"
-    DEFAULT_ROOTFS_PATH="${DEFAULT_ROOTFS_PATH}"
+add_library(runtime STATIC ${RUNTIME_SOURCES})
+target_include_directories(runtime PUBLIC
+    src
+    src/cli
+    src/config_manager
+    src/container
+    src/debug
+    src/network
+    src/seccomp
+    src/storage
+    src/util
+    src/verifier
 )
+target_compile_options(runtime PRIVATE -Wall -Wextra)
+target_link_libraries(runtime PUBLIC PkgConfig::JSONC PkgConfig::SECCOMP)
 
-# =========== Include Directories ===========
-target_include_directories(${PROJECT_NAME} PRIVATE 
-    ${PROJECT_SRC_DIR}
-    ${PROJECT_SRC_DIR}/cli
-    ${PROJECT_SRC_DIR}/config_manager
-    ${PROJECT_SRC_DIR}/container
-    ${PROJECT_SRC_DIR}/debug
-    ${PROJECT_SRC_DIR}/verifier
-    ${PROJECT_SRC_DIR}/network
-    ${PROJECT_SRC_DIR}/storage
-    ${PROJECT_SRC_DIR}/seccomp
-    ${JSONC_INCLUDE_DIRS}
-)
+# =========== Executable ===========
+add_executable(${PROJECT_NAME} src/main.c)
+target_link_libraries(${PROJECT_NAME} PRIVATE runtime)
 
-# =========== Link libraries ===========
-target_link_libraries(${PROJECT_NAME} PRIVATE ${JSONC_LIBRARIES})
+# =========== Tests ===========
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

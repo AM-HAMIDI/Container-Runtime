@@ -1,20 +1,20 @@
-#ifndef CGROUPS_H
-#define CGROUPS_H
+#pragma once
 
-#include "typedefs.h"
+#include <sys/types.h>
 
-#define CGROUP_BASE_PATH "/sys/fs/cgroup"
-#define CGROUP_PERMISSION 0755
+#include "config_typedefs.h"
 
-/*
-    Create a cgroup for the container, apply memory limits, 
-    and attach the target PID to it.
-*/
-BOOL setup_cgroups(const char *container_name, int child_pid, long memory_limit_bytes);
+/* Path below /sys/fs/cgroup for a container, from linux.cgroupsPath or the default. Caller frees. */
+char *cgroup_path_for(const char *cgroups_path, const char *container_id);
 
 /*
-    Remove the cgroup directory after the container exits.
+    Create the cgroup and apply linux.resources. Returns an O_DIRECTORY descriptor of
+    the cgroup, or -1 (leaving nothing behind) on failure.
 */
-BOOL clean_cgroups(const char *container_name);
+int setup_cgroup(const char *cgroup_path, const oci_resources *resources);
 
-#endif // CGROUPS_H
+/* Move an existing process into the cgroup */
+BOOL join_cgroup(const char *cgroup_path, pid_t pid);
+
+/* Kill whatever still runs in the cgroup and remove it */
+BOOL clean_cgroup(const char *cgroup_path);

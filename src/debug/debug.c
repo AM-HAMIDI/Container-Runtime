@@ -1,49 +1,87 @@
 #include "debug.h"
 
-// Log level
-LogLevel m_log_level;
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
 
-void set_log_level(LogLevel log_level)
-{  
-    m_log_level = log_level;
+static log_level current_level = LOG_LEVEL_WARN;
+static int error_socket = -1;
+static char error_kind = 'E';
+
+void set_log_level(log_level level)
+{
+    current_level = level;
 }
 
-LogLevel get_log_level()
+void set_error_socket(int socket_fd, char kind)
 {
-    return m_log_level;
+    error_socket = socket_fd;
+    error_kind = kind;
 }
 
-// Debug destination
-DebugDest m_debug_dest;
-void set_debug_output(DebugDest debug_dest)
+static void print_line(log_level level, const char *prefix, const char *format, va_list args)
 {
-    m_debug_dest = debug_dest;
+    if (level < current_level)
+        return;
+
+    char message[2048];
+    vsnprintf(message, sizeof(message), format, args);
+    dprintf(2, "%s: %s\n", prefix, message);
 }
 
-DebugDest get_debug_output()
+static void emit_error(const char *message)
 {
-    return m_debug_dest;
+    if (error_socket < 0)
+    {
+        dprintf(2, "error: %s\n", message);
+        return;
+    }
+
+    char packet[2304];
+    int length = snprintf(packet, sizeof(packet), "%c%s", error_kind, message);
+    if (length >= (int)sizeof(packet))
+        length = sizeof(packet) - 1;
+    send(error_socket, packet, (size_t)length, MSG_NOSIGNAL);
 }
 
-// Network
-char* m_dest_ip = "";
-ip_mode m_ip_mode = IPV4;
-
-void set_network_dest(const char* ip)
+void log_debug(const char *format, ...)
 {
+    va_list args;
+    va_start(args, format);
+    print_line(LOG_LEVEL_DEBUG, "debug", format, args);
+    va_end(args);
 }
 
-char* get_network_dest()
+void log_warn(const char *format, ...)
 {
-    return m_dest_ip;
+    va_list args;
+    va_start(args, format);
+    print_line(LOG_LEVEL_WARN, "warning", format, args);
+    va_end(args);
 }
 
-void set_ip_mode(ip_mode mode)
+void log_error(const char *format, ...)
 {
-    m_ip_mode = mode;
+    char message[2048];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    emit_error(message);
 }
 
-ip_mode get_ip_mode()
+void log_errno(const char *format, ...)
 {
-    return m_ip_mode;
+    int saved_errno = errno;
+    char message[2048];
+    char full[2200];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    snprintf(full, sizeof(full), "%s: %s", message, strerror(saved_errno));
+    emit_error(full);
+    errno = saved_errno;
 }
