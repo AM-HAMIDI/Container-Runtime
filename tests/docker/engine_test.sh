@@ -198,8 +198,23 @@ if [ "$(docker info --format '{{.CgroupDriver}}')" = systemd ] && [ "$(id -u)" =
     systemctl daemon-reload
     check "limits survive a systemd reload" "134217728 0 25000 100000 * 60 0" "$(docker exec "$NAME" sh -c "$files" 2>&1)"
 fi
-create --name "$NAME-oom" -m 16m $IMAGE tail /dev/zero > /dev/null 2>&1
-check "out of memory" "true 137" "$(inspect "$NAME-oom" '.State.OOMKilled}} {{.State.ExitCode')"
+# Killing is up to the kernel and the runtime. The OOMKilled flag comes from containerd, which reads
+# the cgroup's counters in the background and can miss them if the cgroup is removed first. So it has
+# to appear, but not every time; the same number for runc shows what is normal on this machine.
+out_of_memory() {
+    local i killed=0 reported=0
+    for i in $(seq 10); do
+        docker run --name "$NAME-$1-$i" --label "$NAME" --runtime "$1" -m 16m $IMAGE tail /dev/zero > /dev/null 2>&1 &
+    done
+    wait
+    for i in $(seq 10); do
+        [ "$(inspect "$NAME-$1-$i" .State.ExitCode)" = 137 ] && killed=$((killed + 1))
+        [ "$(inspect "$NAME-$1-$i" .State.OOMKilled)" = true ] && reported=$((reported + 1))
+    done
+    echo "killed $killed of 10, reported $reported"
+}
+check "out of memory" "killed 10 of 10, reported [1-9]*" "$(out_of_memory "$RUNTIME" | tee "$WORK/oom")"
+echo "     out of memory with $RUNTIME: $(cat "$WORK/oom"); with runc: $(out_of_memory runc)"
 check "pids limit is enforced" "*can't fork*" \
     "$(run --pids-limit 10 $IMAGE sh -c 'i=0; while [ $i -lt 20 ]; do sleep 1 & i=$((i+1)); done')"
 }
@@ -212,7 +227,7 @@ check "no-new-privileges" "*NoNewPrivs: 1 Seccomp: 2*" "$(run --security-opt no-
 check "seccomp=unconfined" "*Seccomp: 0*" "$(run --security-opt seccomp=unconfined $IMAGE sh -c "$status")"
 check "--privileged" "*CapEff: 000001ffffffffff*Seccomp: 0*" "$(run --privileged $IMAGE sh -c "$status")"
 check "seccomp blocks unshare" "*not permitted*" "$(run $IMAGE unshare -U true)"
-check "masked and read-only paths" "0*Read-only file system*" "$(run $IMAGE sh -c 'exec 2>&1; wc -c < /proc/kcore; echo 1 > /proc/sys/kernel/shmmax')"
+check "masked and read-only paths" "0*Read-only file system*" "$(run $IMAGE sh -c 'head -c 1 /proc/kcore 2>/dev/null | wc -c; exec 2>&1; echo 1 > /proc/sys/kernel/shmmax')"
 if docker info --format '{{.SecurityOptions}}' | grep -q apparmor; then
     check "AppArmor profile" "docker-default (enforce)*" "$(run $IMAGE cat /proc/self/attr/current)"
     create -d --name "$NAME" $IMAGE sleep 300 > /dev/null

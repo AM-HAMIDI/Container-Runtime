@@ -603,6 +603,10 @@ static BOOL populate_rootfs(const oci_config *config, int root_fd, const char *c
         return FALSE;
     for (size_t i = 0; i < linux_config->devices_count; i++)
     {
+        // Always the link to the container's own devpts, never the host's device. Docker lists
+        // it for privileged containers if the host has a device there.
+        if (strcmp(linux_config->devices[i].path, "/dev/ptmx") == 0 && !has_host_dev(config))
+            continue;
         if (!create_device(root_fd, &linux_config->devices[i]))
             return FALSE;
     }

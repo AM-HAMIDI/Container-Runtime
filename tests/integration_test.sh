@@ -134,6 +134,9 @@ run true > /dev/null
 check "symlinks cannot redirect mounts to the host" "no" "$([ -e "$WORK/pwned" ] && echo yes || echo no)"
 reset
 LINUX=',"devices":[{"path":"/dev/my/null","type":"c","major":1,"minor":3,"fileMode":384,"uid":5}]'
+LINUX=',"devices":[{"path":"/dev/ptmx","type":"c","major":5,"minor":2}]'
+check "/dev/ptmx stays the link to the container's own" "pts/ptmx*exit=0" "$(run 'readlink /dev/ptmx')"
+LINUX=',"devices":[{"path":"/dev/my/null","type":"c","major":1,"minor":3,"fileMode":384,"uid":5}]'
 check "linux.devices" "crw------- 1:3 5*" "$(run 'stat -c "%A %t:%T %u" /dev/my/null')"
 reset
 
