@@ -1,6 +1,6 @@
 # =========== Project setup ===========
 cmake_minimum_required(VERSION 3.12)
-project(ContainerRuntime_C C)
+project(ContainerRuntime_C VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 11)
@@ -13,6 +13,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(JSONC REQUIRED IMPORTED_TARGET json-c)
 pkg_check_modules(SECCOMP REQUIRED IMPORTED_TARGET libseccomp)
+pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 
 # =========== Runtime code, shared by the executable and the tests ===========
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
@@ -32,7 +33,8 @@ target_include_directories(runtime PUBLIC
     src/verifier
 )
 target_compile_options(runtime PRIVATE -Wall -Wextra)
-target_link_libraries(runtime PUBLIC PkgConfig::JSONC PkgConfig::SECCOMP)
+target_compile_definitions(runtime PRIVATE RUNTIME_VERSION="${PROJECT_VERSION}")
+target_link_libraries(runtime PUBLIC PkgConfig::JSONC PkgConfig::SECCOMP PkgConfig::SYSTEMD)
 
 # =========== Executable ===========
 add_executable(${PROJECT_NAME} src/main.c)

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The runtime on its own: unit tests, and containers started directly with its command line
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit and integration tests
+        run: tests/docker/run_integration.sh
+
+  # The runtime below the Docker engine of this machine, in place of runc
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cgroup-driver: [systemd, cgroupfs]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libjson-c-dev libseccomp-dev libsystemd-dev jq
+      - name: Build
+        run: ./compile.sh -DCMAKE_C_FLAGS=-Werror
+      - name: Register the runtime with Docker
+        env:
+          DRIVER: ${{ matrix.cgroup-driver }}
+        run: |
+          sudo scripts/install_docker_runtime.sh --default
+          jq --arg driver "native.cgroupdriver=$DRIVER" '."exec-opts" = [$driver]' /etc/docker/daemon.json > daemon.json
+          sudo cp daemon.json /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker version
+          docker info
+      - name: Use Docker with the runtime
+        run: sudo tests/docker/engine_test.sh container-runtime
+      - name: Show the engine's log
+        if: failure()
+        run: sudo journalctl -u docker -u containerd --no-pager | tail -n 200

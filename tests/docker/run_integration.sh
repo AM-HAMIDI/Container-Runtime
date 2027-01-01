@@ -3,10 +3,10 @@
 # Extra arguments go to ctest, e.g. "-R hooks".
 # --privileged is needed to create containers; the source tree is mounted read-only.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
-docker build -q -t container-runtime-tests tests > /dev/null
-docker run --rm --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
+docker build -q -t container-runtime-tests - < tests/docker/runtime.Dockerfile > /dev/null
+docker run --rm --init --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
     -v "$PWD":/src:ro container-runtime-tests bash -ec '
         # Limits can only be delegated from a cgroup without processes
         mkdir /sys/fs/cgroup/init

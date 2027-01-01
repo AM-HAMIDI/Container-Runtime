@@ -9,6 +9,7 @@
 /* ====================== Runtime constants ====================== */
 
 #define OCI_CONFIG_FILE_NAME "config.json"
+#define OCI_SPEC_VERSION "1.2.1"    /* newest version of the spec that this follows */
 
 /* ====================== Generic structs ====================== */
 

@@ -136,6 +136,26 @@ static void test_seccomp(void)
         "\"seccomp\":{\"defaultAction\":\"SCMP_ACT_ALLOW\",\"syscalls\":[{\"names\":[],\"action\":\"SCMP_ACT_KILL\"}]}"));
 }
 
+static void test_parts_of_a_config(void)
+{
+    config = parse_process_json("{\"args\":[\"ls\"],\"cwd\":\"/\",\"user\":{\"uid\":5},\"terminal\":true}");
+    TEST_ASSERT_NOT_NULL(config);
+    TEST_ASSERT_TRUE(config->has_process);
+    TEST_ASSERT_EQUAL(5, config->process.user.uid);
+    TEST_ASSERT_TRUE(config->process.terminal);
+    free_config(config);
+
+    config = parse_resources_json("{\"memory\":{\"limit\":1024},\"blockIO\":{\"weight\":0},\"devices\":null}");
+    TEST_ASSERT_NOT_NULL(config);
+    TEST_ASSERT_EQUAL(1024, config->linux_config.resources.memory.limit.value);
+    TEST_ASSERT_FALSE(config->linux_config.resources.pids.limit.is_set);
+    free_config(config);
+
+    config = NULL;
+    TEST_ASSERT_NULL(parse_process_json("{\"args\":[\"ls\"]}"));
+    TEST_ASSERT_NULL(parse_resources_json("[]"));
+}
+
 static void test_unsupported_properties_are_refused(void)
 {
     TEST_ASSERT_FALSE(parse_with("linux", "\"intelRdt\":{\"closID\":\"x\"}"));
@@ -154,6 +174,7 @@ int main(void)
     RUN_TEST(test_namespaces);
     RUN_TEST(test_resources);
     RUN_TEST(test_seccomp);
+    RUN_TEST(test_parts_of_a_config);
     RUN_TEST(test_unsupported_properties_are_refused);
     return UNITY_END();
 }

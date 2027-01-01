@@ -5,6 +5,8 @@ A small container runtime for Linux, written in C. It follows the
 (a root filesystem plus `config.json`) and implements the `create`, `start`, `state`, `kill` and
 `delete` operations directly on top of namespaces, cgroup v2, overlayfs and seccomp.
 
+It can also take the place of runc below a real Docker engine: see [Docker](#docker).
+
 It is a learning project, not a hardened replacement for runc. See [Limitations](#limitations).
 
 ## Requirements
@@ -14,7 +16,7 @@ It is a learning project, not a hardened replacement for runc. See [Limitations]
 - `iproute2` and `iptables`, only for `--network`
 
 ```bash
-sudo apt install build-essential cmake pkg-config libjson-c-dev libseccomp-dev iproute2 iptables
+sudo apt install build-essential cmake pkg-config libjson-c-dev libseccomp-dev libsystemd-dev iproute2 iptables
 ```
 
 ## Build
@@ -41,10 +43,21 @@ sudo build/ContainerRuntime_C run --ephemeral --network demo bundle
 The Alpine image has no `/etc/resolv.conf`, so names do not resolve yet. Inside the container, run
 `echo nameserver 1.1.1.1 > /etc/resolv.conf` first.
 
+## Docker
+
+```bash
+sudo scripts/install_docker_runtime.sh       # needs jq; registers it in /etc/docker/daemon.json
+docker run --rm -it --runtime container-runtime alpine
+```
+
+`docker exec`, `stop`, `pause`, `update`, `top`, `stats`, networks, volumes and health checks work, with both
+the systemd and the cgroupfs driver. [docs/docker_integration](docs/docker_integration/README.md) explains
+how Docker uses a runtime and what is not supported.
+
 ## Usage
 
 ```
-ContainerRuntime_C [--root DIR] [--debug] COMMAND [OPTIONS] ARGS
+ContainerRuntime_C [GLOBAL OPTIONS] COMMAND [OPTIONS] ARGS
 ```
 
 | Command | Effect |
@@ -52,10 +65,14 @@ ContainerRuntime_C [--root DIR] [--debug] COMMAND [OPTIONS] ARGS
 | `create [OPTIONS] ID [BUNDLE]` | Create a container without running its program |
 | `start ID` | Run the program of a created container |
 | `state ID` | Print the container's state as JSON |
-| `kill ID [SIGNAL]` | Send a signal (default: `TERM`) |
+| `kill [--all] ID [SIGNAL]` | Send a signal (default: `TERM`) to the first process, or to all |
 | `delete [--force] ID` | Delete a container; `--force` kills it first |
 | `run [OPTIONS] ID [BUNDLE]` | Create, start, wait for and delete a container |
 | `exec [OPTIONS] ID PROGRAM...` | Run another program in a running container |
+| `pause ID`, `resume ID` | Suspend and continue all processes |
+| `update --resources FILE ID` | Change the limits of a container |
+| `ps ID`, `list` | List the processes of a container, or all containers |
+| `features` | Print what the runtime supports as JSON |
 
 Two options of `create` and `run` go beyond the spec:
 
@@ -92,6 +109,7 @@ that moment, which tells `start` that it worked; otherwise `start` receives the 
 | `src/container/container.c` | The init process, on the container side |
 | `src/container/process.c` | Credentials, capabilities, limits and `execve` |
 | `src/container/exec.c` | `exec` |
+| `src/container/systemd.c` | The systemd cgroup driver |
 | `src/container/` (others) | cgroups, device filter, user namespace, hooks, state file, terminal |
 | `src/storage/` | Root filesystem, mounts, devices, overlay |
 | `src/network/` | Loopback, veth and NAT |
@@ -99,12 +117,15 @@ that moment, which tells `start` that it worked; otherwise `start` receives the 
 | `src/debug/`, `src/util/` | Logging and helpers |
 | `tests/`, `unity/` | Tests and the Unity test framework |
 | `docs/OCI_spec/` | Copy of the relevant parts of the OCI spec |
+| `docs/docker_integration/` | What Docker and containerd expect from a runtime |
+| `scripts/` | Registering the runtime with Docker |
 
 ## Tests
 
 ```bash
 cd build && ctest                # unit tests; integration tests are skipped without root
-tests/run_in_docker.sh           # everything, inside a disposable privileged Docker container
+tests/docker/run_integration.sh                # everything, inside a disposable privileged Docker container
+tests/docker/run_docker_engine.sh systemd      # a real Docker engine on top of the runtime, also disposable
 ```
 
 The integration tests run real containers and need `busybox-static`. They can also run directly on the
@@ -120,13 +141,14 @@ These config properties are known but not supported. They are refused with an er
 - cgroup settings for huge pages, RDMA, network classes, real-time scheduling and I/O throttling
 - `cpu.burst`, `cpu.idle`, `blockIO.leafWeight` and `blockIO.weightDevice`
 - `memory.kernel`, `memory.kernelTCP`, `memory.swappiness` and `memory.disableOOMKiller`
-- ID-mapped mounts, recursive mount attributes such as `rro`, and `linux.mountLabel`
+- ID-mapped mounts, recursive access time options such as `rnoatime`, and `linux.mountLabel`
 - the seccomp action `SCMP_ACT_NOTIFY`, `listenerPath` and `listenerMetadata`
 - `process.scheduler`, `process.ioPriority` and `process.execCPUAffinity`
 
 Further restrictions:
 
-- cgroup v2 only, without the systemd cgroup driver.
+- cgroup v2 only.
+- No `checkpoint`, `restore` or `events`.
 - No rootless mode.
 - Not hardened against malicious images. In particular, the runtime does not protect its own binary from
   being overwritten through `/proc/self/exe` (CVE-2019-5736) when a container runs as real root. Use a

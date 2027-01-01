@@ -17,8 +17,8 @@ typedef struct
 {
     const oci_config *config;
     const char *id;
-    const char *cgroup_path;
     const char *overlay_dir;    /* NULL without --ephemeral */
+    BOOL keep_keyring;          /* stay in the caller's session keyring */
     int sync_socket;            /* to the runtime, until the container is created */
     int start_socket;           /* listening; "start" connects to it */
 } container_arguments;

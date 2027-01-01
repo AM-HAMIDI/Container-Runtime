@@ -139,48 +139,74 @@ typedef struct
     unsigned long flags;
     unsigned long propagation;
     BOOL has_bind_flags;    /* a bind mount needs a second call to apply its flags */
+    uint64_t recursive_set, recursive_clear;    /* for mount_setattr(2) */
     char *data;             /* filesystem specific options */
 } mount_options;
 
+static const struct
+{
+    const char *name;
+    unsigned long set, clear;
+} flag_options[] = {
+    {"defaults", 0, 0},
+    {"ro", MS_RDONLY, 0}, {"rw", 0, MS_RDONLY},
+    {"nosuid", MS_NOSUID, 0}, {"suid", 0, MS_NOSUID},
+    {"nodev", MS_NODEV, 0}, {"dev", 0, MS_NODEV},
+    {"noexec", MS_NOEXEC, 0}, {"exec", 0, MS_NOEXEC},
+    {"sync", MS_SYNCHRONOUS, 0}, {"async", 0, MS_SYNCHRONOUS},
+    {"dirsync", MS_DIRSYNC, 0},
+    {"noatime", MS_NOATIME, 0}, {"atime", 0, MS_NOATIME},
+    {"nodiratime", MS_NODIRATIME, 0}, {"diratime", 0, MS_NODIRATIME},
+    {"relatime", MS_RELATIME, 0}, {"norelatime", 0, MS_RELATIME},
+    {"strictatime", MS_STRICTATIME, 0}, {"nostrictatime", 0, MS_STRICTATIME},
+    {"iversion", MS_I_VERSION, 0}, {"noiversion", 0, MS_I_VERSION},
+    {"lazytime", MS_LAZYTIME, 0}, {"nolazytime", 0, MS_LAZYTIME},
+    {"silent", MS_SILENT, 0}, {"loud", 0, MS_SILENT},
+    {"nosymfollow", MS_NOSYMFOLLOW, 0}, {"symfollow", 0, MS_NOSYMFOLLOW},
+    {"remount", MS_REMOUNT, 0},
+    {"bind", MS_BIND, 0}, {"rbind", MS_BIND | MS_REC, 0},
+};
+static const struct
+{
+    const char *name;
+    unsigned long flags;
+} propagation_options[] = {
+    {"private", MS_PRIVATE}, {"rprivate", MS_PRIVATE | MS_REC},
+    {"shared", MS_SHARED}, {"rshared", MS_SHARED | MS_REC},
+    {"slave", MS_SLAVE}, {"rslave", MS_SLAVE | MS_REC},
+    {"unbindable", MS_UNBINDABLE}, {"runbindable", MS_UNBINDABLE | MS_REC},
+};
+/* Unlike the others, these also apply to the mounts below a recursive bind mount */
+static const struct
+{
+    const char *name;
+    uint64_t set, clear;
+} recursive_options[] = {
+    {"rro", MOUNT_ATTR_RDONLY, 0}, {"rrw", 0, MOUNT_ATTR_RDONLY},
+    {"rnosuid", MOUNT_ATTR_NOSUID, 0}, {"rsuid", 0, MOUNT_ATTR_NOSUID},
+    {"rnodev", MOUNT_ATTR_NODEV, 0}, {"rdev", 0, MOUNT_ATTR_NODEV},
+    {"rnoexec", MOUNT_ATTR_NOEXEC, 0}, {"rexec", 0, MOUNT_ATTR_NOEXEC},
+    {"rnodiratime", MOUNT_ATTR_NODIRATIME, 0}, {"rdiratime", 0, MOUNT_ATTR_NODIRATIME},
+    {"rnosymfollow", MOUNT_ATTR_NOSYMFOLLOW, 0}, {"rsymfollow", 0, MOUNT_ATTR_NOSYMFOLLOW},
+};
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+const char *mount_option_name(size_t index)
+{
+    if (index < COUNT(flag_options))
+        return flag_options[index].name;
+    index -= COUNT(flag_options);
+    if (index < COUNT(propagation_options))
+        return propagation_options[index].name;
+    index -= COUNT(propagation_options);
+    return index < COUNT(recursive_options) ? recursive_options[index].name : NULL;
+}
+
 static BOOL parse_mount_options(const oci_mount *mount, mount_options *out)
 {
-    static const struct
-    {
-        const char *name;
-        unsigned long set, clear;
-    } table[] = {
-        {"defaults", 0, 0},
-        {"ro", MS_RDONLY, 0}, {"rw", 0, MS_RDONLY},
-        {"nosuid", MS_NOSUID, 0}, {"suid", 0, MS_NOSUID},
-        {"nodev", MS_NODEV, 0}, {"dev", 0, MS_NODEV},
-        {"noexec", MS_NOEXEC, 0}, {"exec", 0, MS_NOEXEC},
-        {"sync", MS_SYNCHRONOUS, 0}, {"async", 0, MS_SYNCHRONOUS},
-        {"dirsync", MS_DIRSYNC, 0},
-        {"noatime", MS_NOATIME, 0}, {"atime", 0, MS_NOATIME},
-        {"nodiratime", MS_NODIRATIME, 0}, {"diratime", 0, MS_NODIRATIME},
-        {"relatime", MS_RELATIME, 0}, {"norelatime", 0, MS_RELATIME},
-        {"strictatime", MS_STRICTATIME, 0}, {"nostrictatime", 0, MS_STRICTATIME},
-        {"iversion", MS_I_VERSION, 0}, {"noiversion", 0, MS_I_VERSION},
-        {"lazytime", MS_LAZYTIME, 0}, {"nolazytime", 0, MS_LAZYTIME},
-        {"silent", MS_SILENT, 0}, {"loud", 0, MS_SILENT},
-        {"nosymfollow", MS_NOSYMFOLLOW, 0}, {"symfollow", 0, MS_NOSYMFOLLOW},
-        {"remount", MS_REMOUNT, 0},
-        {"bind", MS_BIND, 0}, {"rbind", MS_BIND | MS_REC, 0},
-    };
-    static const struct
-    {
-        const char *name;
-        unsigned long flags;
-    } propagation[] = {
-        {"private", MS_PRIVATE}, {"rprivate", MS_PRIVATE | MS_REC},
-        {"shared", MS_SHARED}, {"rshared", MS_SHARED | MS_REC},
-        {"slave", MS_SLAVE}, {"rslave", MS_SLAVE | MS_REC},
-        {"unbindable", MS_UNBINDABLE}, {"runbindable", MS_UNBINDABLE | MS_REC},
-    };
     static const char *const unsupported[] = {
-        "idmap", "ridmap", "tmpcopyup", "rro", "rrw", "rnosuid", "rsuid", "rnodev", "rdev", "rnoexec",
-        "rexec", "rnoatime", "ratime", "rnodiratime", "rdiratime", "rrelatime", "rnorelatime",
-        "rstrictatime", "rnostrictatime", "rnosymfollow", "rsymfollow",
+        "idmap", "ridmap", "tmpcopyup", "rnoatime", "ratime", "rrelatime", "rnorelatime",
+        "rstrictatime", "rnostrictatime",
     };
 
     memset(out, 0, sizeof(*out));
@@ -201,20 +227,28 @@ static BOOL parse_mount_options(const oci_mount *mount, mount_options *out)
                 return FALSE;
             }
         }
-        for (size_t j = 0; j < sizeof(table) / sizeof(table[0]) && !known; j++)
+        for (size_t j = 0; j < COUNT(flag_options) && !known; j++)
         {
-            if (strcmp(option, table[j].name) != 0)
+            if (strcmp(option, flag_options[j].name) != 0)
                 continue;
             known = TRUE;
-            out->flags = (out->flags & ~table[j].clear) | table[j].set;
-            out->has_bind_flags |= ((table[j].set | table[j].clear) & ~(MS_BIND | MS_REC | MS_REMOUNT)) != 0;
+            out->flags = (out->flags & ~flag_options[j].clear) | flag_options[j].set;
+            out->has_bind_flags |= ((flag_options[j].set | flag_options[j].clear) & ~(MS_BIND | MS_REC | MS_REMOUNT)) != 0;
         }
-        for (size_t j = 0; j < sizeof(propagation) / sizeof(propagation[0]) && !known; j++)
+        for (size_t j = 0; j < COUNT(propagation_options) && !known; j++)
         {
-            if (strcmp(option, propagation[j].name) != 0)
+            if (strcmp(option, propagation_options[j].name) != 0)
                 continue;
             known = TRUE;
-            out->propagation = propagation[j].flags;
+            out->propagation = propagation_options[j].flags;
+        }
+        for (size_t j = 0; j < COUNT(recursive_options) && !known; j++)
+        {
+            if (strcmp(option, recursive_options[j].name) != 0)
+                continue;
+            known = TRUE;
+            out->recursive_set = (out->recursive_set & ~recursive_options[j].clear) | recursive_options[j].set;
+            out->recursive_clear = (out->recursive_clear & ~recursive_options[j].set) | recursive_options[j].clear;
         }
         if (!known)
         {
@@ -243,6 +277,13 @@ static BOOL bind_flags_remount(const char *target, int target_fd, unsigned long 
     return errno == EPERM && mount(NULL, target, NULL, flags | current_mount_flags(target_fd), NULL) == 0;
 }
 
+static BOOL apply_recursive_options(int target_fd, const mount_options *options)
+{
+    struct mount_attr attributes = {.attr_set = options->recursive_set, .attr_clr = options->recursive_clear};
+    return (options->recursive_set | options->recursive_clear) == 0 ||
+           mount_setattr(target_fd, "", AT_EMPTY_PATH | AT_RECURSIVE, &attributes, sizeof(attributes)) == 0;
+}
+
 static BOOL perform_mount(const oci_mount *entry, const mount_options *options, int root_fd,
                           const char *source, const char *type, unsigned long flags)
 {
@@ -267,7 +308,7 @@ static BOOL perform_mount(const oci_mount *entry, const mount_options *options, 
     }
 
     BOOL needs_remount = first_flags != flags && options->has_bind_flags;
-    if (!needs_remount && options->propagation == 0)
+    if (!needs_remount && options->propagation == 0 && (options->recursive_set | options->recursive_clear) == 0)
         return TRUE;
 
     // Look the path up again to reach the new mount instead of what it covers
@@ -275,6 +316,7 @@ static BOOL perform_mount(const oci_mount *entry, const mount_options *options, 
     fd_path target = path_of_fd(target_fd);
     ok = target_fd >= 0 &&
          (!needs_remount || bind_flags_remount(target.path, target_fd, flags)) &&
+         apply_recursive_options(target_fd, options) &&
          (options->propagation == 0 || mount(NULL, target.path, NULL, options->propagation, NULL) == 0);
     if (!ok)
         log_errno("applying the options of mount %s", entry->destination);
@@ -561,6 +603,10 @@ static BOOL populate_rootfs(const oci_config *config, int root_fd, const char *c
         return FALSE;
     for (size_t i = 0; i < linux_config->devices_count; i++)
     {
+        // Always the link to the container's own devpts, never the host's device. Docker lists
+        // it for privileged containers if the host has a device there.
+        if (strcmp(linux_config->devices[i].path, "/dev/ptmx") == 0 && !has_host_dev(config))
+            continue;
         if (!create_device(root_fd, &linux_config->devices[i]))
             return FALSE;
     }

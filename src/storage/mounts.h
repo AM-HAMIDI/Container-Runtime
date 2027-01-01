@@ -17,3 +17,6 @@ BOOL setup_console(const oci_config *config, const char *rootfs_path, int *maste
 
 /* Make rootfs_path the root of this mount namespace and detach the host's filesystem */
 BOOL enter_rootfs(const oci_config *config, const char *rootfs_path);
+
+/* Mount options with a meaning of their own, for index 0, 1, ...; NULL after the last one */
+const char *mount_option_name(size_t index);
