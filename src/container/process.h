@@ -4,7 +4,16 @@
 
 #include "config_typedefs.h"
 
-/* Close every descriptor above stderr except the given ones (-1 entries are ignored) */
+/*
+    Pass 'count' extra descriptors, starting with 3, on to the program (--preserve-fds and
+    LISTEN_FDS). Returns FALSE after logging an error if one of them is not open.
+*/
+BOOL preserve_descriptors(unsigned int count);
+
+/* Leave the caller's session keyring, so that the container cannot use its keys */
+BOOL create_session_keyring(void);
+
+/* Close every descriptor above stderr except preserved and the given ones (-1 entries are ignored) */
 void close_descriptors_except(const int *keep, size_t count);
 
 /* fork() with extra clone flags; cgroup_fd >= 0 starts the child in that cgroup */

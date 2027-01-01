@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "container.h"
+#include "cgroups.h"
 #include "config_parser.h"
 #include "console.h"
 #include "debug.h"
@@ -139,7 +140,16 @@ static BOOL setup_environment(const container_arguments *arguments, int *slave_f
     const char *rootfs = config->root.path;
 
     if (!wait_for_runtime(sync, MESSAGE_MAPPED) || !become_container_root(config) ||
-        !join_namespaces(config) || !configure_namespaces(config))
+        (!arguments->keep_keyring && !create_session_keyring()))
+        return FALSE;
+    // The runtime has moved us there by now; a new cgroup namespace would hide the path
+    char *cgroup_path = cgroup_path_of(0);
+    if (cgroup_path == NULL)
+    {
+        log_error("cannot determine the container's cgroup");
+        return FALSE;
+    }
+    if (!join_namespaces(config) || !configure_namespaces(config))
         return FALSE;
 
     // From here on, mounts must not propagate back to the host
@@ -151,8 +161,9 @@ static BOOL setup_environment(const container_arguments *arguments, int *slave_f
     if (arguments->overlay_dir != NULL &&
         (rootfs = mount_overlay(arguments->overlay_dir, rootfs, creates_namespace(config, OCI_NS_USER))) == NULL)
         return FALSE;
-    if (!prepare_rootfs(config, rootfs, arguments->cgroup_path))
+    if (!prepare_rootfs(config, rootfs, cgroup_path))
         return FALSE;
+    free(cgroup_path);
 
     if (config->process.terminal)
     {
@@ -168,17 +179,20 @@ static BOOL setup_environment(const container_arguments *arguments, int *slave_f
     return send_message(sync, &prepared, 1, -1) &&
            wait_for_runtime(sync, MESSAGE_CONTINUE) &&
            run_container_hooks(arguments, "createContainer", &config->hooks.create_container, STATUS_CREATING) &&
-           enter_rootfs(config, rootfs);
+           enter_rootfs(config, rootfs) &&
+           // Not left until "start": a caller that collects the output of "create" through a
+           // pipe, as containerd does, waits until nobody has the pipe open any more
+           (!config->process.terminal || attach_terminal(*slave_fd));
 }
 
 _Noreturn void container_main(const container_arguments *arguments)
 {
     const oci_config *config = arguments->config;
-    const int keep[] = {arguments->sync_socket, arguments->start_socket};
+    const int keep[] = {arguments->sync_socket, arguments->start_socket, log_file_descriptor()};
     int slave_fd = -1;
 
     // Above all the lock on the state directory, which would otherwise never be released
-    close_descriptors_except(keep, 2);
+    close_descriptors_except(keep, 3);
     set_error_socket(arguments->sync_socket, MESSAGE_ERROR);
 
     int proc_fd = open("/proc", O_PATH | O_DIRECTORY | O_CLOEXEC);
@@ -202,8 +216,6 @@ _Noreturn void container_main(const container_arguments *arguments)
         _exit(EXIT_FAILURE);
 
     set_error_socket(connection, MESSAGE_ERROR);
-    if (config->process.terminal && !attach_terminal(slave_fd))
-        _exit(EXIT_FAILURE);
     execute_process(&config->process, config->linux_config.has_seccomp ? &config->linux_config.seccomp : NULL,
                     proc_fd, connection);
     _exit(EXIT_FAILURE);

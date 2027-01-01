@@ -1,7 +1,9 @@
 #include "state.h"
+#include "cgroups.h"
 #include "debug.h"
 #include "util.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <json-c/json.h>
 #include <stdio.h>
@@ -16,6 +18,7 @@ static const char *const status_names[] = {
     [STATUS_CREATED] = "created",
     [STATUS_RUNNING] = "running",
     [STATUS_STOPPED] = "stopped",
+    [STATUS_PAUSED] = "paused",
 };
 
 const char *status_name(container_status status)
@@ -103,6 +106,7 @@ BOOL save_state(const char *state_root, const container_state *state)
     struct json_object *root = common_properties(state);
     json_object_object_add(root, "startTime", json_object_new_uint64(state->start_time));
     json_object_object_add(root, "cgroupPath", json_object_new_string(state->cgroup_path));
+    json_object_object_add(root, "systemdUnit", json_object_new_string(state->systemd_unit));
     json_object_object_add(root, "networkSlot", json_object_new_int(state->network_slot));
 
     char *content = serialize(root);
@@ -140,6 +144,9 @@ static void refresh_status(container_state *state)
         close(pidfd);
     else
         state->status = STATUS_STOPPED;
+
+    if (state->status == STATUS_RUNNING && is_cgroup_frozen(state->cgroup_path))
+        state->status = STATUS_PAUSED;
 }
 
 container_state *load_state(const char *state_root, const char *id)
@@ -162,6 +169,7 @@ container_state *load_state(const char *state_root, const char *id)
         state->oci_version = copy_string(root, "ociVersion");
         state->bundle = copy_string(root, "bundle");
         state->cgroup_path = copy_string(root, "cgroupPath");
+        state->systemd_unit = copy_string(root, "systemdUnit");
         state->pid = (pid_t)copy_int(root, "pid");
         state->start_time = (unsigned long long)copy_int(root, "startTime");
         state->network_slot = (int)copy_int(root, "networkSlot");
@@ -183,6 +191,33 @@ container_state *load_state(const char *state_root, const char *id)
     return state;
 }
 
+char **list_container_ids(const char *state_root, size_t *count)
+{
+    size_t capacity = 16;
+    char **ids = xcalloc(capacity, sizeof(char *));
+    DIR *directory = opendir(state_root);
+    struct dirent *entry;
+
+    *count = 0;
+    while (directory != NULL && (entry = readdir(directory)) != NULL)
+    {
+        if (entry->d_name[0] == '.')
+            continue;
+        if (*count == capacity)
+        {
+            char **larger = xcalloc(capacity * 2, sizeof(char *));
+            memcpy(larger, ids, capacity * sizeof(char *));
+            free(ids);
+            ids = larger;
+            capacity *= 2;
+        }
+        ids[(*count)++] = xstrdup(entry->d_name);
+    }
+    if (directory != NULL)
+        closedir(directory);
+    return ids;
+}
+
 void free_state(container_state *state)
 {
     if (state == NULL)
@@ -191,5 +226,6 @@ void free_state(container_state *state)
     free(state->oci_version);
     free(state->bundle);
     free(state->cgroup_path);
+    free(state->systemd_unit);
     free(state);
 }

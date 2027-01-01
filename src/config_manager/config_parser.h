@@ -11,7 +11,19 @@
 */
 oci_config *parse_config(const char *json_text, const char *bundle_path);
 
+/*
+    The same for a part of a config on its own: a "process" object (exec --process) or a
+    "linux.resources" object (update). Everything else in the result is empty.
+*/
+oci_config *parse_process_json(const char *json_text);
+oci_config *parse_resources_json(const char *json_text);
+
 void free_config(oci_config *config);
+
+/* Names that are valid in config.json, for index 0, 1, ...; NULL after the last one */
+const char *capability_name(size_t index);
+const char *seccomp_action_name(size_t index);
+const char *seccomp_operator_name(size_t index);
 
 /* "CAP_KILL" -> 5; -1 if unknown */
 int capability_from_name(const char *name);

@@ -303,6 +303,11 @@ int capability_from_name(const char *name)
     return -1;
 }
 
+const char *capability_name(size_t index)
+{
+    return index < sizeof(capability_names) / sizeof(capability_names[0]) ? capability_names[index] : NULL;
+}
+
 static BOOL get_capability_set(json *object, const char *key, uint64_t *out)
 {
     json *array;
@@ -413,15 +418,10 @@ static BOOL parse_user(oci_config *config, json *process, oci_user *out)
     return TRUE;
 }
 
-static BOOL parse_process(oci_config *config, json *root)
+static BOOL parse_process(oci_config *config, json *object)
 {
     oci_process *out = &config->process;
-    json *object, *console;
-
-    if (!get_object(root, "", "process", &object))
-        return FALSE;
-    if (object == NULL)
-        return TRUE;
+    json *console;
     config->has_process = TRUE;
 
     if (!get_bool(object, "process", "terminal", &out->terminal) ||
@@ -725,15 +725,10 @@ static BOOL parse_device_rules(oci_config *config, json *resources, oci_resource
     return TRUE;
 }
 
-static BOOL parse_resources(oci_config *config, json *object)
+static BOOL parse_resources(oci_config *config, json *resources)
 {
     oci_resources *out = &config->linux_config.resources;
-    json *resources, *memory, *cpu, *pids, *block_io;
-
-    if (!get_object(object, "linux", "resources", &resources))
-        return FALSE;
-    if (resources == NULL)
-        return TRUE;
+    json *memory, *cpu, *pids, *block_io;
     config->linux_config.has_resources = TRUE;
 
     if (!parse_device_rules(config, resources, out) ||
@@ -801,6 +796,17 @@ static const name_value seccomp_operators[] = {
     {"SCMP_CMP_GE", OCI_SECCOMP_CMP_GE}, {"SCMP_CMP_GT", OCI_SECCOMP_CMP_GT},
     {"SCMP_CMP_MASKED_EQ", OCI_SECCOMP_CMP_MASKED_EQ},
 };
+
+const char *seccomp_action_name(size_t index)
+{
+    // The last one is SCMP_ACT_NOTIFY, which is known but refused
+    return index < sizeof(seccomp_actions) / sizeof(seccomp_actions[0]) - 1 ? seccomp_actions[index].name : NULL;
+}
+
+const char *seccomp_operator_name(size_t index)
+{
+    return index < sizeof(seccomp_operators) / sizeof(seccomp_operators[0]) ? seccomp_operators[index].name : NULL;
+}
 
 static BOOL get_seccomp_action(oci_config *config, json *object, const char *where, const char *key,
                                const char *errno_key, oci_seccomp_action *action, opt_u64 *errno_ret)
@@ -907,18 +913,20 @@ static BOOL parse_seccomp(oci_config *config, json *object)
 static BOOL parse_linux(oci_config *config, json *root)
 {
     oci_linux *out = &config->linux_config;
-    json *object;
+    json *object, *resources;
     if (!get_object(root, "", "linux", &object))
         return FALSE;
     if (object == NULL)
         return TRUE;
+    if (!get_object(object, "linux", "resources", &resources))
+        return FALSE;
 
     return parse_namespaces(config, object) &&
            parse_id_mappings(config, object, "uidMappings", &out->uid_mappings, &out->uid_mappings_count) &&
            parse_id_mappings(config, object, "gidMappings", &out->gid_mappings, &out->gid_mappings_count) &&
            parse_devices(config, object) &&
            get_key_values(config, object, "linux", "sysctl", &out->sysctl) &&
-           parse_resources(config, object) &&
+           (resources == NULL || parse_resources(config, resources)) &&
            get_string(config, object, "linux", "cgroupsPath", &out->cgroups_path) &&
            parse_seccomp(config, object) &&
            get_string(config, object, "linux", "rootfsPropagation", &out->rootfs_propagation) &&
@@ -933,8 +941,10 @@ static BOOL parse_linux(oci_config *config, json *root)
 
 static BOOL parse_root_object(oci_config *config, json *root)
 {
+    json *process;
     return get_required_string(config, root, "", "ociVersion", &config->oci_version) &&
-           parse_process(config, root) &&
+           get_object(root, "", "process", &process) &&
+           (process == NULL || parse_process(config, process)) &&
            parse_root(config, root) &&
            get_string(config, root, "", "hostname", &config->hostname) &&
            get_string(config, root, "", "domainname", &config->domainname) &&
@@ -944,7 +954,8 @@ static BOOL parse_root_object(oci_config *config, json *root)
            parse_linux(config, root);
 }
 
-oci_config *parse_config(const char *json_text, const char *bundle_path)
+static oci_config *parse_json(const char *json_text, const char *bundle_path,
+                              BOOL (*parse)(oci_config *config, json *root))
 {
     enum json_tokener_error error;
     json *root = json_tokener_parse_verbose(json_text, &error);
@@ -960,7 +971,7 @@ oci_config *parse_config(const char *json_text, const char *bundle_path)
     oci_config *config = xcalloc(1, sizeof(*config));
     config->bundle_path = config_strdup(config, bundle_path);
 
-    BOOL ok = parse_root_object(config, root);
+    BOOL ok = parse(config, root);
     json_object_put(root);
     if (!ok)
     {
@@ -968,4 +979,19 @@ oci_config *parse_config(const char *json_text, const char *bundle_path)
         return NULL;
     }
     return config;
+}
+
+oci_config *parse_config(const char *json_text, const char *bundle_path)
+{
+    return parse_json(json_text, bundle_path, parse_root_object);
+}
+
+oci_config *parse_process_json(const char *json_text)
+{
+    return parse_json(json_text, "/", parse_process);
+}
+
+oci_config *parse_resources_json(const char *json_text)
+{
+    return parse_json(json_text, "/", parse_resources);
 }

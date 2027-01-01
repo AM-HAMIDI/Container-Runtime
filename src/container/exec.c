@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,9 +116,20 @@ static _Noreturn void enter_container(const container_state *state, int pidfd, c
 {
     set_error_socket(socket_fd, MESSAGE_ERROR);
 
+    if (process->oom_score_adj.is_set)
+    {
+        char value[32];
+        snprintf(value, sizeof(value), "%lld", (long long)process->oom_score_adj.value);
+        if (!write_file("/proc/self/oom_score_adj", value))
+        {
+            log_errno("setting process.oomScoreAdj to %s", value);
+            _exit(EXIT_FAILURE);
+        }
+    }
+
     int flags = different_namespaces(state->pid);
     int proc_fd = open("/proc", O_PATH | O_DIRECTORY | O_CLOEXEC);
-    if (!join_cgroup(state->cgroup_path, getpid()))
+    if (!join_cgroup(state->cgroup_path, state->pid))
         _exit(EXIT_FAILURE);
 
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
@@ -132,6 +144,8 @@ static _Noreturn void enter_container(const container_state *state, int pidfd, c
         _exit(EXIT_FAILURE);
     }
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    if (!create_session_keyring())
+        _exit(EXIT_FAILURE);
 
     // CLONE_PARENT: make it a child of the runtime, which waits for it directly
     pid_t pid = fork_with_flags(CLONE_PARENT, -1);
@@ -156,7 +170,24 @@ static _Noreturn void enter_container(const container_state *state, int pidfd, c
     _exit(EXIT_FAILURE);
 }
 
-static int spawn_and_wait(const container_state *state, int pidfd, const oci_process *process, const oci_config *config)
+/* What the caller wants to know about the new process, before it is left alone or waited for */
+static BOOL report_process(const exec_options *options, pid_t pid, int master_fd)
+{
+    if (options->console_socket != NULL && !send_terminal(options->console_socket, master_fd))
+        return FALSE;
+    if (options->pid_file == NULL)
+        return TRUE;
+
+    char text[16];
+    snprintf(text, sizeof(text), "%d", pid);
+    BOOL ok = write_file_atomic(options->pid_file, text);
+    if (!ok)
+        log_errno("writing %s", options->pid_file);
+    return ok;
+}
+
+static int spawn_and_wait(const container_state *state, int pidfd, const oci_process *process,
+                          const oci_config *config, const exec_options *options)
 {
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0)
@@ -200,7 +231,22 @@ static int spawn_and_wait(const container_state *state, int pidfd, const oci_pro
         waitpid(helper, NULL, 0);
 
     if (pid > 0 && !failed)
-        return supervise(pid, master_fd);
+    {
+        if (!report_process(options, pid, master_fd))
+        {
+            kill(pid, SIGKILL);
+            failed = TRUE;
+        }
+        else
+        {
+            if (options->console_socket != NULL)
+            {
+                close(master_fd);
+                master_fd = -1;
+            }
+            return options->detach ? EXIT_SUCCESS : supervise(pid, master_fd);
+        }
+    }
     if (master_fd >= 0)
         close(master_fd);
     // Left as a zombie, it would keep the container's PID namespace from shutting down
@@ -209,6 +255,51 @@ static int spawn_and_wait(const container_state *state, int pidfd, const oci_pro
     if (!failed)
         log_error("the process died before it could be executed");
     return EXIT_FAILURE;
+}
+
+/* Everything that is not overridden is inherited from the container's own process */
+static int exec_from_options(const container_state *state, int pidfd, const oci_config *config,
+                             const exec_options *options)
+{
+    int exit_code = EXIT_FAILURE;
+    oci_process process = config->process;
+    process.terminal = options->terminal;
+    memset(&process.console_size, 0, sizeof(process.console_size));
+    process.args.items = options->args;
+    process.args.count = 1;
+    process.env = merge_environment(&config->process.env, options->env);
+    if (options->cwd != NULL)
+        process.cwd = (char *)options->cwd;
+
+    if (process.cwd[0] != '/')
+        log_error("the working directory must be an absolute path");
+    else if (options->user == NULL || parse_user(options->user, &process.user))
+        exit_code = spawn_and_wait(state, pidfd, &process, config, options);
+    free(process.env.items);
+    return exit_code;
+}
+
+static int exec_from_file(const container_state *state, int pidfd, const oci_config *config,
+                          const exec_options *options)
+{
+    int exit_code = EXIT_FAILURE;
+    char *text = read_file(options->process_file);
+    if (text == NULL)
+        log_errno("reading %s", options->process_file);
+    oci_config *parsed = text != NULL ? parse_process_json(text) : NULL;
+    if (parsed != NULL && verify_process(&parsed->process))
+    {
+        parsed->process.terminal |= options->terminal;
+        if (parsed->process.terminal && options->detach && options->console_socket == NULL)
+            log_error("a detached process with a terminal needs --console-socket");
+        else if (!parsed->process.terminal && options->console_socket != NULL)
+            log_error("--console-socket needs a process with a terminal");
+        else
+            exit_code = spawn_and_wait(state, pidfd, &parsed->process, config, options);
+    }
+    free_config(parsed);
+    free(text);
+    return exit_code;
 }
 
 int exec_in_container(const exec_options *options)
@@ -226,25 +317,10 @@ int exec_in_container(const exec_options *options)
     if (config == NULL)
         log_error("cannot load %s", config_path);
     else if (state->status != STATUS_RUNNING || pidfd < 0)
-        log_error("cannot exec in container '%s': it is not running", options->id);
-    else
-    {
-        // Everything that is not overridden is inherited from the container's own process
-        oci_process process = config->process;
-        process.terminal = options->terminal;
-        memset(&process.console_size, 0, sizeof(process.console_size));
-        process.args.items = options->args;
-        process.args.count = 1;
-        process.env = merge_environment(&config->process.env, options->env);
-        if (options->cwd != NULL)
-            process.cwd = (char *)options->cwd;
-
-        if (process.cwd[0] != '/')
-            log_error("the working directory must be an absolute path");
-        else if (options->user == NULL || parse_user(options->user, &process.user))
-            exit_code = spawn_and_wait(state, pidfd, &process, config);
-        free(process.env.items);
-    }
+        log_error("cannot exec in container '%s': it is not running (it is %s)", options->id, status_name(state->status));
+    else if (preserve_descriptors(options->preserve_fds))
+        exit_code = options->process_file != NULL ? exec_from_file(state, pidfd, config, options)
+                                                  : exec_from_options(state, pidfd, config, options);
 
     if (pidfd >= 0)
         close(pidfd);

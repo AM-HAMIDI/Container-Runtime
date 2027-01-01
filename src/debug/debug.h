@@ -11,6 +11,17 @@ typedef enum
 
 void set_log_level(log_level level);
 
+/*
+    Append all messages to a file, as containerd expects from a runtime. Errors are still
+    printed to stderr as well. With 'json', every line is an object with the properties
+    "level", "msg" and "time". Returns FALSE if the file cannot be opened.
+*/
+BOOL open_log_file(const char *path, BOOL json);
+
+/* Descriptor of the log file, or -1. Needed when closing all other descriptors. */
+int log_file_descriptor(void);
+void close_log_file(void);
+
 void log_debug(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void log_warn(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void log_error(const char *format, ...) __attribute__((format(printf, 1, 2)));

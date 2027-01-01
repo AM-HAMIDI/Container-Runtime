@@ -89,7 +89,7 @@ static BOOL verify_rootfs(const char *path)
     return TRUE;
 }
 
-static BOOL verify_process(const oci_process *process)
+BOOL verify_process(const oci_process *process)
 {
     if (process->args.count == 0)
     {
@@ -248,19 +248,8 @@ static BOOL verify_path_list(const char *name, const string_list *paths)
     return TRUE;
 }
 
-static BOOL verify_linux(const oci_config *config)
+BOOL verify_resources(const oci_resources *resources)
 {
-    const oci_linux *linux_config = &config->linux_config;
-    const oci_resources *resources = &linux_config->resources;
-
-    for (size_t i = 0; i < linux_config->devices_count; i++)
-    {
-        if (!is_absolute(linux_config->devices[i].path))
-        {
-            log_error("linux.devices: '%s' must be an absolute path", linux_config->devices[i].path);
-            return FALSE;
-        }
-    }
     for (size_t i = 0; i < resources->unified.count; i++)
     {
         const char *key = resources->unified.items[i].key;
@@ -277,11 +266,33 @@ static BOOL verify_linux(const oci_config *config)
         log_error("memory.swappiness and memory.disableOOMKiller do not exist in cgroup v2");
         return FALSE;
     }
-    if (resources->memory.swap.is_set && resources->memory.swap.value >= 0 &&
-        (!resources->memory.limit.is_set || resources->memory.limit.value < 0 ||
-         resources->memory.swap.value < resources->memory.limit.value))
+    if (resources->memory.swap.value > 0 && resources->memory.limit.is_set &&
+        resources->memory.swap.value < resources->memory.limit.value)
     {
-        log_error("memory.swap is memory+swap, so it needs a memory.limit that is not larger");
+        log_error("memory.swap is memory+swap, so it must not be less than memory.limit");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL verify_linux(const oci_config *config)
+{
+    const oci_linux *linux_config = &config->linux_config;
+    const oci_resources *resources = &linux_config->resources;
+
+    for (size_t i = 0; i < linux_config->devices_count; i++)
+    {
+        if (!is_absolute(linux_config->devices[i].path))
+        {
+            log_error("linux.devices: '%s' must be an absolute path", linux_config->devices[i].path);
+            return FALSE;
+        }
+    }
+    if (!verify_resources(resources))
+        return FALSE;
+    if (resources->memory.swap.value > 0 && resources->memory.limit.value <= 0)
+    {
+        log_error("memory.swap is memory+swap, so it needs a memory.limit");
         return FALSE;
     }
     if (linux_config->cgroups_path != NULL && has_parent_component(linux_config->cgroups_path))

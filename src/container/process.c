@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <linux/keyctl.h>
 #include <linux/sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -19,9 +20,35 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+static unsigned int preserved_descriptors = 0;
+
+BOOL preserve_descriptors(unsigned int count)
+{
+    // One that is not open yet could later be taken by a descriptor of the runtime itself
+    for (unsigned int i = 0; i < count; i++)
+    {
+        int fd = STDERR_FILENO + 1 + (int)i;
+        if (fcntl(fd, F_GETFD) < 0)
+        {
+            log_error("cannot pass descriptor %d to the container: it is not open", fd);
+            return FALSE;
+        }
+    }
+    preserved_descriptors = count;
+    return TRUE;
+}
+
+BOOL create_session_keyring(void)
+{
+    if (syscall(SYS_keyctl, KEYCTL_JOIN_SESSION_KEYRING, NULL) >= 0 || errno == ENOSYS)
+        return TRUE;
+    log_errno("creating a session keyring");
+    return FALSE;
+}
+
 void close_descriptors_except(const int *keep, size_t count)
 {
-    unsigned int first = STDERR_FILENO + 1;
+    unsigned int first = STDERR_FILENO + 1 + preserved_descriptors;
 
     // Close the gaps between the kept descriptors, in increasing order
     while (TRUE)
@@ -240,7 +267,7 @@ static char *find_executable(const oci_process *process)
         search += length;
         search += *search == ':';
     }
-    log_error("cannot execute '%s': not found in PATH", name);
+    log_error("cannot execute '%s': executable file not found in $PATH", name);
     return NULL;
 }
 
@@ -250,6 +277,7 @@ void execute_process(const oci_process *process, const oci_seccomp *seccomp, int
 
     if (!set_security_labels(process, proc_fd))
         return;
+    close_log_file();
     close_descriptors_except(&error_fd, 1);
 
     if (!set_rlimits(process))

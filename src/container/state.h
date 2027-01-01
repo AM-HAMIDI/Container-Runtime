@@ -11,7 +11,8 @@ typedef enum
     STATUS_CREATING,
     STATUS_CREATED,
     STATUS_RUNNING,
-    STATUS_STOPPED
+    STATUS_STOPPED,
+    STATUS_PAUSED           /* never stored: derived from the cgroup when loading */
 } container_status;
 
 /* Everything later commands need to know about a container; stored as state.json */
@@ -21,6 +22,7 @@ typedef struct
     char *oci_version;
     char *bundle;
     char *cgroup_path;
+    char *systemd_unit;             /* "" unless created with --systemd-cgroup */
     container_status status;
     pid_t pid;
     unsigned long long start_time;  /* of pid, to detect that the PID was reused */
@@ -39,6 +41,9 @@ BOOL save_state(const char *state_root, const container_state *state);
     gone is reported as stopped. Logs an error and returns NULL if it does not exist.
 */
 container_state *load_state(const char *state_root, const char *id);
+
+/* Names of all directories in the state root, i.e. container IDs. Caller frees everything. */
+char **list_container_ids(const char *state_root, size_t *count);
 void free_state(container_state *state);
 
 /* The state document defined by the OCI spec. Caller frees. */

@@ -224,7 +224,7 @@ check "inherits confinement" "*CapBnd:?0000000000000020*" "$(rt exec "$LIFE" gre
 check "user, env and cwd" "5:6 v /tmp" \
     "$(rt exec -u 5:6 -e X=v --cwd /tmp "$LIFE" sh -c 'echo $(id -u):$(id -g) $X $(pwd)' 2>&1)"
 rt exec "$LIFE" sh -c 'exit 9'; check "exit code" 9 $?
-check "reports missing programs" "*not found in PATH*" "$(rt exec "$LIFE" nope 2>&1)"
+check "reports missing programs" "*executable file not found in*" "$(rt exec "$LIFE" nope 2>&1)"
 check "terminal" "*/dev/pts/*" "$(rt exec -t "$LIFE" tty 2>&1 </dev/null)"
 
 rt kill "$LIFE" TERM
@@ -299,7 +299,7 @@ reset
 
 group_errors() {
 echo "# errors leave nothing behind"
-check "program not found" "*'nope': not found in PATH*" \
+check "program not found" "*'nope': executable file not found in*" \
     "$(config x; sed -i 's/"sh", "-c", "x"/"nope"/' "$BUNDLE/config.json"; rt run -b "$BUNDLE" "$BOX" 2>&1)"
 MOUNTS=',{"destination":"/x","type":"nosuchfs","source":"none"}'
 check "bad mount" "*nosuchfs*exit=1" "$(run true)"
@@ -322,6 +322,78 @@ kill $NS_PID
 reset
 }
 
+group_manager() {
+echo "# what containerd does"
+LOG=$WORK/log.json
+crt() { rt --log "$LOG" --log-format json "$@"; }
+CAPS='"CAP_KILL","CAP_CHOWN"'
+config 'echo $LISTEN_FDS > /tmp/fds; while :; do sleep 0.1; done'
+check "state directory without containers" "[]" "$(rt list --format=json)"
+crt create --bundle "$BUNDLE" --pid-file "$WORK/pid" --no-new-keyring "$LIFE" </dev/null >/dev/null
+crt start "$LIFE"
+check "nothing is logged on success" "" "$(cat "$LOG")"
+crt start "$LIFE" 2>/dev/null
+check "errors are logged as JSON" '{"level":"error","msg":"cannot start container*","time":"20*Z"}' "$(cat "$LOG")"
+check "list" "*$LIFE*running*" "$(rt list)"
+check "ps as JSON" "[[]$(cat "$WORK/pid")*]" "$(rt ps --format json "$LIFE")"
+check "ps as a table" "PID*$(cat "$WORK/pid")*sh*" "$(rt ps "$LIFE")"
+
+cat > "$WORK/process.json" <<JSON
+{"args":["sh","-c","echo \$X \$(id -u) > /tmp/exec; sleep 50"],"cwd":"/","env":["PATH=/bin","X=value"],
+ "user":{"uid":0,"gid":0},"capabilities":{"bounding":["CAP_CHOWN"],"effective":["CAP_CHOWN"],"permitted":["CAP_CHOWN"]}}
+JSON
+crt exec --process "$WORK/process.json" --detach --pid-file "$WORK/exec-pid" "$LIFE" </dev/null >/dev/null
+check "exec --process --detach returns" "0" "$?"
+sleep 0.3
+check "its process is used" "value 0" "$(cat "$BUNDLE/rootfs/tmp/exec")"
+check "its capabilities are used" "*CapEff:?0000000000000001*" "$(cat /proc/"$(cat "$WORK/exec-pid")"/status)"
+check "exec needs exactly one program" "*either a program or*" "$(rt exec --process "$WORK/process.json" "$LIFE" true 2>&1)"
+
+rt pause "$LIFE"
+check "pause" "paused" "$(status "$LIFE")"
+check "no exec while paused" "*it is paused*" "$(rt exec "$LIFE" true 2>&1)"
+check "no delete while paused" "*it is paused*" "$(rt delete "$LIFE" 2>&1)"
+rt resume "$LIFE"
+check "resume" "running" "$(status "$LIFE")"
+check "cannot resume twice" "*it is running*" "$(rt resume "$LIFE" 2>&1)"
+
+limits() { rt exec "$LIFE" sh -c 'cd /sys/fs/cgroup; echo $(cat memory.max memory.swap.max pids.max cpu.max)'; }
+echo '{"memory":{"limit":67108864,"swap":100663296},"pids":{"limit":30},"cpu":{"quota":20000,"period":100000}}' |
+    rt update --resources=- "$LIFE"
+check "update" "67108864 33554432 30 20000 100000" "$(limits)"
+echo '{"memory":{"swap":67108864},"cpu":{"shares":512}}' | rt update -r - "$LIFE"
+check "update changes only what is given" "67108864 0 30 20000 100000" "$(limits)"
+check "update refuses swap below memory" "*memory.limit*" "$(echo '{"memory":{"swap":1000}}' | rt update -r - "$LIFE" 2>&1)"
+
+kill -KILL "$(cat "$WORK/pid")"
+sleep 0.3
+check "kill reports a dead container" "*container not running*" "$(rt kill "$LIFE" 9 2>&1)"
+rt kill --all "$LIFE" 9
+check "kill --all works on it" "0" "$?"
+rt delete "$LIFE"
+
+config 'echo $LISTEN_FDS $LISTEN_PID; cat <&3; cat <&4'
+echo first > "$WORK/3"; echo second > "$WORK/4"
+check "LISTEN_FDS and --preserve-fds" "1 1*first*second*" \
+    "$(LISTEN_FDS=1 rt run --preserve-fds 1 -b "$BUNDLE" "$BOX" 3<"$WORK/3" 4<"$WORK/4" 2>&1)"
+check "descriptors must be open" "*descriptor 3*not open*" "$(rt run --preserve-fds 1 -b "$BUNDLE" "$BOX" 2>&1 3<&-)"
+check "run --keep" "stopped" "$(config true; rt run --keep -b "$BUNDLE" "$LIFE"; status "$LIFE")"
+rt delete "$LIFE"
+config 'sleep 50'
+rt run --detach -b "$BUNDLE" "$LIFE" </dev/null >/dev/null 2>&1
+check "run --detach" "running" "$(status "$LIFE")"
+rt delete --force "$LIFE"
+
+mkdir -p "$BUNDLE/shared/sub"
+mount -t tmpfs tmpfs "$BUNDLE/shared/sub"
+MOUNTS=',{"destination":"/mnt/deep","source":"shared","options":["rbind","ro","rro"]}'
+check "recursive read-only" "*Read-only file system*" "$(run 'touch /mnt/deep/sub/x')"
+umount "$BUNDLE/shared/sub"
+reset
+check "features lists only valid JSON names" "*\"rro\"*\"systemd\": true*" "$(rt features)"
+check "version" "ContainerRuntime_C version *spec: 1.*" "$(rt --version)"
+}
+
 group_network() {
 if command -v ip > /dev/null && command -v iptables > /dev/null; then
     echo "# network"
@@ -338,7 +410,7 @@ if command -v ip > /dev/null && command -v iptables > /dev/null; then
 fi
 }
 
-[ $# -gt 0 ] || set -- isolation filesystem process cgroups userns lifecycle terminal concurrency hooks errors network
+[ $# -gt 0 ] || set -- isolation filesystem process cgroups userns lifecycle terminal concurrency hooks errors manager network
 for group in "$@"; do
     reset
     "group_$group"
