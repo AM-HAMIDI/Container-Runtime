@@ -215,6 +215,10 @@ out_of_memory() {
 }
 check "out of memory" "killed 10 of 10, reported [1-9]*" "$(out_of_memory "$RUNTIME" | tee "$WORK/oom")"
 echo "     out of memory with $RUNTIME: $(cat "$WORK/oom"); with runc: $(out_of_memory runc)"
+if [ "$(docker info --format '{{.CgroupDriver}}')" = systemd ]; then
+    check "no failed scopes are left in systemd" "" \
+        "$(systemctl list-units --all --plain --no-legend --state=failed 'docker-*.scope' 2>&1)"
+fi
 check "pids limit is enforced" "*can't fork*" \
     "$(run --pids-limit 10 $IMAGE sh -c 'i=0; while [ $i -lt 20 ]; do sleep 1 & i=$((i+1)); done')"
 }

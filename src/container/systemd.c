@@ -235,13 +235,12 @@ static BOOL request_scope(sd_bus *bus, const char *slice, const char *unit, pid_
         result = sd_bus_message_open_container(call, 'a', "(sv)");
     if (result >= 0)
         result = sd_bus_message_append(
-            call, "(sv)(sv)(sv)(sv)(sv)(sv)",
+            call, "(sv)(sv)(sv)(sv)(sv)",
             "Description", "s", "container of container-runtime",
             "Slice", "s", slice,
             "PIDs", "au", 1, (uint32_t)pid,
             "Delegate", "b", 1,                 // the runtime and the container manage what is below
-            "DefaultDependencies", "b", 0,      // containers are stopped by their manager, not at shutdown
-            "CollectMode", "s", "inactive-or-failed");
+            "DefaultDependencies", "b", 0);     // containers are stopped by their manager, not at shutdown
     for (size_t i = 0; i < 4 && result >= 0; i++)
     {
         static const char *const accounting[] = {"MemoryAccounting", "CPUAccounting", "IOAccounting", "TasksAccounting"};
@@ -360,5 +359,9 @@ void stop_scope(const char *unit)
     if (!stop_unit(bus, unit, &error))
         log_debug("stopping %s: %s", unit, error.message != NULL ? error.message : "failed");
     sd_bus_error_free(&error);
+    // After an out-of-memory kill the scope has failed, and systemd keeps it until it is reset. It
+    // could be told not to (CollectMode), but then the cgroup may be gone before containerd has
+    // read from it that memory ran out.
+    sd_bus_call_method(bus, SYSTEMD_NAME, SYSTEMD_PATH, MANAGER_INTERFACE, "ResetFailedUnit", NULL, NULL, "s", unit);
     sd_bus_flush_close_unref(bus);
 }
